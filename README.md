@@ -68,6 +68,40 @@ device reports. If iPhones start to suggest elevations that are off by the geoid
 Setup, "Elevation from this device" to "Minus geoid" on these devices. Setup also shows the
 last reading with both results, for a check at a place of known elevation.
 
+**Position on iPhone.** In a browser tab the browser asks for the position. For an icon on the
+Home Screen there are reports since iOS 26 that iOS refuses the position, while the same page gets
+it in the browser tab. In an icon the page therefore makes its first request only after a tap on
+"Use device position", and reads the position by itself once one has arrived; whether that helps
+on a given iPhone is not known. It is not settled which setting counts for an icon. The reports name:
+Settings, Privacy & Security, Location Services, "Safari Websites" (or an entry named like the
+icon) set to "While Using the App" with Precise Location; and Settings, Apps, Safari, Location set
+to "Ask" or "Allow". The page names these settings when the position is refused, and Setup,
+"Device check" then shows when the refusal came, how fast, and whether a tap or the page had asked.
+The page cannot get around a refusal. The coordinates can always be typed, and the page can be
+used in the browser tab instead, under a device name of its own.
+
+## If Setup comes back after the browser was closed
+
+The page keeps setup and records in the storage the browser gives it. A real restart of the
+browser keeps them (this is part of the tests). They are gone when the browser deletes the data of
+websites on closing: in a private window, and with settings such as "Delete cookies and site data
+when Firefox is closed". Records that were not uploaded are deleted with the rest, and so is the
+copy of the page for work without a connection: the next start needs a connection.
+
+Two remedies:
+
+- Let the browser keep the data of this page. In Firefox: Settings, Privacy & Security, Cookies and
+  Site Data, Manage Exceptions, enter the address of the page with `https://`, Allow.
+- Setup, "Link for this device": the address of the page with the complete setup of the device
+  (repository, token, observer, device name) in the part after the `#`, which is never sent to a
+  server. Kept as a bookmark it brings the setup back with one confirmation. A browser that is set
+  up ignores the link, so the bookmark can be used every day. The link is for one device only and
+  has to be treated like a password.
+
+When a browser is set up again under a device name the repository knows already, the numbers
+continue behind the uploaded records, and for a day the page warns before it is closed with
+records that are not uploaded. Before a second device takes a name that is in use, the page asks.
+
 ## Measuring tools that act as a keyboard
 
 A caliper with a Bluetooth transmitter in keyboard mode (for example Mitutoyo U-WAVE-TCB)
@@ -81,10 +115,10 @@ on-screen keyboard.
 ## What was tested
 
 Automated tests in Chromium (phone and laptop size): form, lists, UID suggestion, device
-position and elevation, storage, work without a connection, upload against a simulated GitHub
-interface, conflicts, corrections, deletion, import and export. Safari and Firefox could not
-be run in the test environment, and nothing was sent to the real GitHub: try the page on
-each kind of device before field work.
+position and elevation, storage, a real restart of the browser, work without a connection, upload
+against a simulated GitHub interface, conflicts, corrections, deletion, import and export, the
+format of the tables. Safari and Firefox could not be run in the test environment, and nothing
+was sent to the real GitHub: try the page on each kind of device before field work.
 
 ## Sources
 
