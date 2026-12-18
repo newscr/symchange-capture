@@ -9,7 +9,7 @@ A digital field sheet for catching, measuring and sampling birds. It is a web pa
 - **The paper sheet as a form.** Site, bird, measurements and samples; every record becomes one row of a CSV table.
 - **Works without a connection.** Records are stored on the device and uploaded by themselves as soon as it is online.
 - **Careful with data.** A record counts as uploaded only when GitHub has confirmed it. Uploaded rows are never changed or erased: a correction or a deletion is added as a further row. A check in the data repository puts back any row removed in another way; two records with the same UID are both kept and marked.
-- **Less typing.** The page suggests the UID (country, year, observer code, running number: BT-2027-SCR-0001), date, time, coordinates and elevation. Scientific and English names of all bird species come from the AviList checklist; choosing one fills in the other.
+- **Less typing.** The page suggests the UID (country, year, observer code, running number: BT-2027-AML-0001), date, time, coordinates and elevation. Scientific and English names of all bird species come from the AviList checklist; choosing one fills in the other.
 - **Checks.** Number fields take numbers only. The page names values that cannot be right: p3 not shorter than the wing, right and left more than 5 mm apart, masses that do not add up, a misspelt species, coordinates of another place or another day.
 - **Shared lists.** Habitats, places and other entries typed on one device reach the other devices once the administrator has approved them.
 - **No data here.** This repository holds the page only. Records go to a separate, private repository; each observer gets a personal access token for it.
