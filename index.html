@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-Zmcz/i5RRSc79881PvrZiQFDs3bJbhWHnE/ooL2Qd7w='; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://api.github.com; manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-Hy1gCkNGC/+nS+e9CN0cyeJGwr0TMJG1yRuayOM1jgg='; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://api.github.com; manifest-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -548,7 +548,7 @@ dialog .btns{margin-top:16px}
 
 { const n = document.getElementById('notstarted'); if (n) n.remove(); }      /* the page runs: the note for the opposite case goes */
 
-const APP_VERSION = '2.2.1';
+const APP_VERSION = '2.3.0';
 const DB_NAME = 'symchange-capture';
 const LS_PREFIX = 'symchange-capture:';
 const SYNC_LOCK = 'symchange-capture-sync';
@@ -684,8 +684,8 @@ const SECTIONS = [
       { k: 'location', label: 'Location', t: 'combo', list: 'location', scoped: 1, keep: 1, caps: 'words' },
       { k: 'elevation_m', label: 'Elevation', t: 'num', unit: 'm', int: 1, min: -430, max: 9000, keep: 1 }] },
     { cols: 'c2n', fields: [
-      { k: 'east_longitude', label: 'East', sub: 'longitude, \u00b0', t: 'num', sign: 1, min: -180, max: 180, keep: 1 },
-      { k: 'north_latitude', label: 'North', sub: 'latitude, \u00b0', t: 'num', sign: 1, min: -90, max: 90, keep: 1 }] },
+      { k: 'east_longitude', label: 'East', sub: 'longitude, \u00b0', t: 'num', coord: 'lon', sign: 1, min: -180, max: 180, keep: 1 },
+      { k: 'north_latitude', label: 'North', sub: 'latitude, \u00b0', t: 'num', coord: 'lat', sign: 1, min: -90, max: 90, keep: 1 }] },
     /* accuracy and source of East and North: set by the page for a position of this device (and then fixed),
        typed for coordinates from elsewhere */
     { cols: 'c2', after: 'gps', fields: [
@@ -694,7 +694,7 @@ const SECTIONS = [
     { cols: 'c1', fields: [{ k: 'habitat', label: 'Habitat', t: 'combo', list: 'habitats', keep: 1 }] },
     { cols: 'c211', fields: [
       { k: 'plot', label: 'Plot', t: 'combo', list: 'plot', scoped: 1, keep: 1 },
-      { k: 'net', label: 'Net', t: 'text', mode: 'numeric', keep: 1 },
+      { k: 'net', label: 'Net', t: 'net', list: 'nets', mode: 'numeric', keep: 1 },
       { k: 'round', label: 'Round', t: 'text', mode: 'numeric', keep: 1 }] },
     { cols: 'c2', fields: [
       { k: 'temperature_c', label: 'Temperature', t: 'num', unit: '\u00b0C', sign: 1, min: -40, max: 55, keep: 1 },
@@ -794,6 +794,8 @@ const LOG_COLS = ['revision', 'deleted_at'];
 const LOG_COLUMNS = COLUMNS.concat(LOG_COLS);
 const KEEP = DATA_COLS.filter(k => FIELD[k].keep);
 const SCOPED_LISTS = new Set(['province', 'city_town', 'location', 'plot']);
+/* the part of a list an entry belongs to: the country for places and nets, '*' for the other lists */
+function scopeOf(name, cc) { return SCOPED_LISTS.has(name) || name === 'nets' ? (cc || '-') : '*'; }
 
 /* ------------------------------------------------------------------ state */
 /* uid_start: first UID number of this device; null until the repository has assigned a block (uid_auto) */
@@ -807,6 +809,7 @@ const state = {
   lists: {},
   remembered: {},          /* {listName: {scope: [values, newest first]}} */
   approved: {},            /* {listName: {scope: [values]}}: entries of others the administrator has approved (lists_approved.csv) */
+  nets: [],                /* the list of nets of the administrator (nets.csv), as parseNets returns it */
   counters: {},            /* {'BT-2027': last number used on this device} */
   tombstones: {},          /* {record_id: {at, remote, rec}} : deleted here; rec is the record as it was, until the row that marks the deletion is uploaded */
   remote: { path: '', uids: [], at: '', dup: [] },
@@ -1175,6 +1178,7 @@ function reloadFromStore(what) {
     state.counters = kv.counters || {};
     state.remembered = kv.remembered || {};
     state.approved = kv.approved || {};
+    state.nets = Array.isArray(kv.nets) ? kv.nets : [];
     state.tombstones = kv.tombstones || {};
     state.remote = Object.assign({ path: '', uids: [], at: '', dup: [] }, kv.remote || {});
     const recs = await Store.allRecords();
@@ -1231,6 +1235,253 @@ function dialog(o) {
 }
 const say = (title, lines) => dialog({ title: title, lines: [].concat(lines || []) });
 
+/* ------------------------------------------------------------------ the list of nets
+   The nets are the same for SymChange bird capture and SymChange net habitat. The administrator keeps their list,
+   nets.csv, in the folder of the tables of both data repositories; tools/nets.py writes both. One decision per row
+   (columns country_code, plot, net, status, canonical, east_longitude, north_latitude, elevation_m, coord_source,
+   remarks, decided_at, by); for a country, plot and net the decision made last counts (decided_at; of two rows
+   with the same time the lower one):
+     listed    a net of the project; East, North and elevation, where given, are the position of its centre
+     alias     another way of writing a listed net of the same plot (canonical: the net as listed)
+     rejected  no net of the project
+     removed   a net that was taken down
+   The page reads the file with the token it has, together with lists_approved.csv, and keeps it for work without a
+   connection. The field Net offers the listed nets of the plot, or of the whole country while no plot is chosen
+   (choosing one fills in its plot), then the nets typed on this device that the list does not name. A net that is
+   not listed can still be entered: the page names listed nets that look alike, and tools/nets.py asks the
+   administrator about it. Two ways of writing are one net when they differ only in case, spaces, the signs
+   . _ - / and zeros in front of a number, or a word "Net" in front: "Net 07", "net-7" and "7" are one net. */
+const NETS_FILE = 'nets.csv';
+const NET_STATES = ['listed', 'alias', 'rejected', 'removed'];
+const NET_LIST_SOURCE = 'net list';      /* Coordinates from: the position of the net in the net list */
+function netKey(s) {
+  return fold(s).toUpperCase().replace(/[\s._\-\/\\]+/g, '').replace(/^NET(?=\d)/, '').replace(/(^|\D)0+(?=\d)/g, '$1');
+}
+/* true if b can be made from a by changing, adding or removing one sign, or by swapping two neighbours */
+function oneEdit(a, b) {
+  if (a === b) return true;
+  const la = a.length, lb = b.length;
+  if (Math.abs(la - lb) > 1) return false;
+  let i = 0;
+  while (i < la && i < lb && a[i] === b[i]) i++;
+  if (la === lb) return a.slice(i + 1) === b.slice(i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
+  return la > lb ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1);
+}
+function netTime(s) { const t = Date.parse(s || ''); return isNaN(t) ? 0 : t; }
+/* the decisions of nets.csv as they stand: [{cc, plot, net, key, status, canonical, lon, lat, ele, at}] */
+function parseNets(text) {
+  const rows = parseCsv(text, ';'), last = new Map();
+  if (!rows.length) return [];
+  const head = rows[0].map(x => x.trim().toLowerCase()), ix = n => head.indexOf(n);
+  const C = ix('country_code'), P = ix('plot'), N = ix('net'), S = ix('status'), K = ix('canonical'), X = ix('east_longitude'),
+    Y = ix('north_latitude'), E = ix('elevation_m'), D = ix('decided_at');
+  if (C < 0 || N < 0 || S < 0) return [];
+  const cell = (r, i) => (i >= 0 ? String(r[i] || '') : '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 60);
+  rows.slice(1).forEach(r => {
+    const cc = cell(r, C).toUpperCase(), net = cell(r, N), status = cell(r, S).toLowerCase(), key = netKey(net);
+    if (!/^[A-Z]{2,3}$/.test(cc) || !key || NET_STATES.indexOf(status) < 0) return;
+    const plot = cell(r, P), id = cc + '|' + fold(plot) + '|' + key, at = netTime(cell(r, D)), prev = last.get(id);
+    if (prev && prev.at > at) return;                      /* an older decision further down: the newer one counts */
+    const e = { cc: cc, plot: plot, net: net, key: key, status: status, at: at };
+    if (status === 'alias') e.canonical = cell(r, K);
+    const lon = cell(r, X), lat = cell(r, Y), ele = cell(r, E);
+    if (status === 'listed' && NUM_RE.test(lon) && NUM_RE.test(lat) && Math.abs(+lat) <= 90 && Math.abs(+lon) <= 180) {
+      e.lon = lon; e.lat = lat;
+      if (NUM_RE.test(ele)) e.ele = ele;
+    }
+    last.delete(id); last.set(id, e);
+  });
+  return Array.from(last.values());
+}
+/* the listed nets of a country; of one plot if plot is given ('' for nets without a plot) */
+function netsIn(cc, plot) {
+  const p = plot === undefined ? null : fold(plot);
+  return (state.nets || []).filter(e => e.cc === cc && e.status === 'listed' && (p === null || fold(e.plot) === p));
+}
+function netOrder(a, b) { return fold(a.plot).localeCompare(fold(b.plot), undefined, { numeric: true }) || a.key.localeCompare(b.key, undefined, { numeric: true }); }
+function netEntry(cc, plot, typed) {
+  const k = netKey(typed), p = fold(plot);
+  return k ? (state.nets || []).find(e => e.cc === cc && e.key === k && fold(e.plot) === p) || null : null;
+}
+function netName(e) { return e.net + (e.plot ? ' (plot ' + e.plot + ')' : ''); }
+function hasNetList(cc) { return !!cc && (state.nets || []).some(e => e.cc === cc); }
+/* What the net list says about a net as typed: kind listed, alias, rejected, removed or new ('' where the country
+   has no net list or no net is typed); listed: the listed net it stands for; similar: listed nets that look alike */
+function netStatus(cc, plot, typed) {
+  const out = { kind: '', listed: null, similar: [] };
+  if (!netKey(typed) || !hasNetList(cc)) return out;
+  const e = netEntry(cc, plot, typed);
+  if (e && e.status === 'listed') return Object.assign(out, { kind: 'listed', listed: e });
+  if (e && e.status === 'alias') {
+    const c = netEntry(cc, plot, e.canonical);
+    if (c && c.status === 'listed') return Object.assign(out, { kind: 'alias', listed: c });
+  }
+  out.kind = e && e.status !== 'alias' ? e.status : 'new';
+  if (out.kind === 'new') out.similar = similarNets(cc, plot, typed);
+  return out;
+}
+/* listed nets that look like a net as typed: of the same plot with the same number in it (7, N7, A07) or one sign
+   apart (for names of three signs or more), and the same net in other plots */
+function similarNets(cc, plot, typed) {
+  const k = netKey(typed), d = k.replace(/\D/g, ''), p = fold(plot), all = netsIn(cc).sort(netOrder);
+  const alike = e => (d && e.key.replace(/\D/g, '') === d) || (k.length >= 3 && e.key.length >= 3 && oneEdit(k, e.key));
+  return all.filter(e => fold(e.plot) === p && alike(e)).concat(all.filter(e => fold(e.plot) !== p && e.key === k)).slice(0, 6);
+}
+/* the drop-down list of the field Net */
+function netSource(q) {
+  const cc = formMeta.country_code, plot = ctl.plot.get().trim();
+  let listed = cc ? netsIn(cc, plot) : [];
+  const wide = !plot && !listed.length;            /* no plot chosen: the nets of every plot, each with its plot */
+  if (wide && cc) listed = netsIn(cc);
+  listed.sort(netOrder);
+  const keys = new Set((state.nets || []).filter(e => e.cc === cc).map(e => e.key));      /* listed, alias, rejected or removed */
+  const top = listed.map(e => ({ value: e.net, hint: wide && e.plot ? 'plot ' + e.plot : (e.lat ? 'position' : ''), plot: e.plot, entry: e }));
+  const mine = rememberedValues('nets', cc).filter(v => netKey(v) && !keys.has(netKey(v))).map(v => ({ value: v, hint: 'this device', forget: true }));
+  const all = top.length && mine.length ? top.concat([{ sep: true }], mine) : top.concat(mine);
+  if (!String(q || '').trim()) return all;
+  const k = netKey(q), items = all.filter(o => !o.sep);
+  return items.filter(o => netKey(o.value) === k).concat(filterOptions(items.filter(o => netKey(o.value) !== k), q));
+}
+/* a net chosen from the list fills in its plot where none is chosen yet */
+function netPicked(it) {
+  if (it && it.entry && it.plot && !ctl.plot.get().trim()) { ctl.plot.set(it.plot); formChanged('plot'); }
+}
+function netWarning(s, net, plot) {
+  const name = 'Net ' + net + (plot ? ' of plot ' + plot : '');
+  if (s.kind === 'rejected') return name + ' is no net of the project, says the net list. Check the net and the plot.';
+  if (s.kind === 'removed') return name + ' was taken down, says the net list. Check the net and the plot.';
+  if (s.kind !== 'new') return '';
+  return name + ' is not in the net list' + (s.similar.length ? '. Did you mean ' + s.similar.map(netName).join(' or ') + '?'
+    : ' yet. It can be saved all the same: the administrator adds it to the list.');
+}
+function netWarnings(v) {
+  const s = netStatus(formMeta.country_code, v.plot || '', v.net || ''), t = netWarning(s, v.net || '', v.plot || '');
+  return t ? [t] : [];
+}
+/* after a change of Net, Plot or Country: a net written another way becomes the net as listed, and the position
+   comes from the list (quiet: no message) */
+function netEntered(quiet) {
+  const typed = ctl.net.get(), plot = ctl.plot.get(), s = netStatus(formMeta.country_code, plot, typed);
+  if (s.listed && typed !== s.listed.net) {
+    ctl.net.set(s.listed.net);
+    if (!quiet) toast('Net "' + typed + '" is ' + s.listed.net + ' in the net list.', 3600);
+  } else if (!quiet && s.kind && s.kind !== 'listed') toast(netWarning(s, typed, plot), 6500);
+  netCoords(s.listed);
+}
+/* East, North and elevation from the net list: filled in where they are empty, came from the list for another net, or
+   are a position this device read by itself (when the form opened, or kept from an earlier record). A position
+   that was typed, or read after a tap on the button, stays. */
+function netCoords(e) {
+  const src = ctl.coord_source.get(), fromList = src === NET_LIST_SOURCE, empty = !ctl.east_longitude.get() && !ctl.north_latitude.get();
+  const own = src === 'device' && !(formMeta.pos && formMeta.pos.state === 'device' && formMeta.pos.tap);
+  if (e && e.lat) {
+    if (!empty && !fromList && !own) return;
+    if (fromList && ctl.east_longitude.get() === e.lon && ctl.north_latitude.get() === e.lat) return;
+    ctl.east_longitude.set(e.lon); ctl.north_latitude.set(e.lat);
+    ctl.gps_accuracy_m.set(''); ctl.coord_source.set(NET_LIST_SOURCE);
+    if (e.ele && (!ctl.elevation_m.get() || formMeta.elevation_source === NET_LIST_SOURCE || (own && /^device/.test(formMeta.elevation_source || '')))) { ctl.elevation_m.set(e.ele); formMeta.elevation_source = NET_LIST_SOURCE; formMeta.elevation_accuracy_m = ''; }
+    formMeta.pos = null; Geo.pending = null;
+    coordLock();
+    gpsMsg('Position of net ' + e.net + ' from the net list' + (own ? ', in place of the position this device read by itself.' : '.'));
+  } else if (fromList) {                           /* the position in the form was that of another net */
+    ['east_longitude', 'north_latitude', 'gps_accuracy_m', 'coord_source'].forEach(k => ctl[k].set(''));
+    if (formMeta.elevation_source === NET_LIST_SOURCE) { ctl.elevation_m.set(''); formMeta.elevation_source = ''; formMeta.elevation_accuracy_m = ''; }
+    coordLock();
+    gpsMsg('');
+  }
+}
+function netListInfo() {
+  const by = {};
+  (state.nets || []).forEach(e => { if (e.status === 'listed') by[e.cc] = (by[e.cc] || 0) + 1; });
+  const cc = Object.keys(by).sort();
+  return cc.length ? ' The net list of the administrator names ' + cc.map(c => plural(by[c], 'net') + ' in ' + c).join(', ') + '.' : '';
+}
+
+/* ------------------------------------------------- positions as GPS devices and maps show them
+   East and North take decimal degrees. A position in another form is read when the field is left, and written as
+   decimal degrees: degrees and decimal minutes as handheld GPS devices show them (N47 12.345, 47 12.345 N,
+   47\u00b012.345'), degrees, minutes and seconds (47\u00b012'20.7"N, 47 12 20.7 N), with N, S, E or W (O for east as well)
+   in front or behind; S and W give negative degrees. A pair pasted into one of the two fields fills both: with
+   letters (N47 12.345 E016 22.123) or as two decimal numbers, north first, as maps copy them (47.20575, 16.36872). */
+const COORD_SIGNS = /[NSEWO\u00b0\u00ba'"\u2032\u2033\u2019\u201d]/i;
+/* while typing: text that may become a position in another form (a letter, a sign for degrees or minutes, or a
+   space or semicolon after a digit); the field then takes it as it is typed */
+function coordTyping(s) { s = String(s || ''); return COORD_SIGNS.test(s) || /\d[\s;]/.test(s) || /\d,\s/.test(s); }
+/* when the field is left: a position in another form than a decimal number */
+function coordText(s) { s = String(s || '').trim(); return !!s && !NUM_RE.test(normNum(s, '')) && coordTyping(s); }
+function parseCoordPart(s) {
+  let t = String(s || '').trim().toUpperCase().replace(/\u2212/g, '-').replace(/[\u2032\u2019]/g, "'").replace(/[\u2033\u201d]/g, '"').replace(/\u00ba/g, '\u00b0').replace(/''/g, '"');
+  let hemi = '', m = /^([NSEWO])\s*([\s\S]*)$/.exec(t);
+  if (m) { hemi = m[1]; t = m[2]; } else if ((m = /^([\s\S]*?)\s*([NSEWO])$/.exec(t))) { hemi = m[2]; t = m[1]; }
+  t = t.trim();
+  let neg = false;
+  if (/^[-+]/.test(t)) { neg = t.charAt(0) === '-'; t = t.slice(1).trim(); }
+  t = t.replace(/(\d),(\d)/g, '$1.$2');            /* decimal comma */
+  const parts = t.split(/[\s\u00b0'":]+/).filter(Boolean);
+  if (!parts.length || parts.length > 3 || !parts.every(p => /^\d+(\.\d+)?$/.test(p)) || parts.slice(0, -1).some(p => p.indexOf('.') >= 0)) return null;
+  const x = parts.map(Number);
+  if ((x.length > 1 && x[1] >= 60) || (x.length > 2 && x[2] >= 60)) return null;
+  const v = x[0] + (x[1] || 0) / 60 + (x[2] || 0) / 3600;
+  return { value: neg ? -v : v, neg: neg, hemi: hemi };
+}
+/* axis: 'lat' (North) or 'lon' (East). {value, text} or {error} */
+function parseCoord(s, axis) {
+  const p = parseCoordPart(s);
+  if (!p) return { error: 'cannot be read as a position' };
+  const ns = p.hemi === 'N' || p.hemi === 'S', ew = !!p.hemi && !ns;
+  if (axis === 'lat' && ew) return { error: 'is a longitude (' + p.hemi + '): it belongs in the field East' };
+  if (axis === 'lon' && ns) return { error: 'is a latitude (' + p.hemi + '): it belongs in the field North' };
+  if (p.neg && p.hemi && p.hemi !== 'S' && p.hemi !== 'W') return { error: 'has both a minus sign and ' + p.hemi };
+  const v = (p.hemi === 'S' || p.hemi === 'W') ? -Math.abs(p.value) : p.value, max = axis === 'lat' ? 90 : 180;
+  if (Math.abs(v) > max) return { error: 'lies beyond ' + max + ' degrees' };
+  return { value: v, text: String(Math.round(v * 1e6) / 1e6) };
+}
+/* a position pasted as a pair: [north, east] as texts, or null */
+function splitCoordPair(s) {
+  const t = String(s || '').trim().toUpperCase().replace(/\u2212/g, '-'), at = [];
+  for (let i = 0; i < t.length; i++) if ('NSEWO'.indexOf(t[i]) >= 0) at.push(i);
+  if (at.length === 2) {
+    const first = 'NS'.indexOf(t[at[0]]) >= 0;
+    if (first === ('NS'.indexOf(t[at[1]]) >= 0)) return null;
+    const cut = at[0] === 0 ? at[1] : at[1] === t.length - 1 ? at[0] + 1 : -1;      /* letters in front, or letters behind */
+    if (cut < 0) return null;
+    const x = t.slice(0, cut).replace(/[\s,;]+$/, ''), y = t.slice(cut).replace(/^[\s,;]+/, '');
+    return first ? [x, y] : [y, x];
+  }
+  if (at.length) return null;
+  const m = /^([-+]?\d+(?:[.,]\d+)?)\s*;\s*([-+]?\d+(?:[.,]\d+)?)$/.exec(t) || /^([-+]?\d+(?:\.\d+)?),\s+([-+]?\d+(?:\.\d+)?)$/.exec(t)
+    || /^([-+]?\d+\.\d+),([-+]?\d+\.\d+)$/.exec(t) || /^([-+]?\d+[.,]\d+)\s+([-+]?\d+[.,]\d+)$/.exec(t);
+  return m ? [m[1].replace(',', '.'), m[2].replace(',', '.')] : null;
+}
+/* Reads a position in another form in the field k (East or North); true if it was read. */
+function readCoordField(k) {
+  const el = ctl[k].el, raw = el.value.trim(), pair = splitCoordPair(raw);
+  if (pair) {
+    const n = parseCoord(pair[0], 'lat'), e = parseCoord(pair[1], 'lon');
+    if (n.text !== undefined && e.text !== undefined) {
+      ctl.north_latitude.set(n.text); ctl.east_longitude.set(e.text);
+      coordWasRead('North ' + n.text + ', East ' + e.text, raw);
+      return true;
+    }
+  }
+  const r = parseCoord(raw, FIELD[k].coord);
+  if (r.text === undefined) return false;
+  el.value = r.text;
+  coordWasRead(FIELD[k].label + ' ' + r.text, raw);
+  return true;
+}
+function coordWasRead(what, raw) {
+  formChanged('east_longitude');
+  toast('Read "' + raw + '" as ' + what + '.', 4500);
+}
+/* what is wrong with a position in another form; '' if it can be read */
+function coordProblem(f, s) {
+  const pair = splitCoordPair(s);
+  if (pair && parseCoord(pair[0], 'lat').text !== undefined && parseCoord(pair[1], 'lon').text !== undefined) return '';
+  const r = parseCoord(s, f.coord);
+  return r.text !== undefined ? '' : '"' + s + '" ' + r.error + ' (for example 47.20575, N47 12.345 or 47 12 20.7 N)';
+}
+
 /* ------------------------------------------------- lists and suggestions */
 function normaliseLists(j) {
   j = j && typeof j === 'object' ? j : {};
@@ -1255,21 +1506,21 @@ function listValues(name, cc) {
 }
 function approvedValues(name, cc) {
   const b = state.approved[name];
-  return (b && b[SCOPED_LISTS.has(name) ? (cc || '-') : '*']) || [];
+  return (b && b[scopeOf(name, cc)]) || [];
 }
 function rememberedValues(name, cc) {
   const b = state.remembered[name];
-  return (b && b[SCOPED_LISTS.has(name) ? (cc || '-') : '*']) || [];
+  return (b && b[scopeOf(name, cc)]) || [];
 }
 function remember(name, cc, value) {
   if (!value) return;
-  const scope = SCOPED_LISTS.has(name) ? (cc || '-') : '*';
+  const scope = scopeOf(name, cc);
   const b = state.remembered[name] || (state.remembered[name] = {});
   const f = fold(value);
   b[scope] = [value].concat((b[scope] || []).filter(x => fold(x) !== f)).slice(0, 60);
 }
 function forget(name, cc, value) {
-  const scope = SCOPED_LISTS.has(name) ? (cc || '-') : '*';
+  const scope = scopeOf(name, cc);
   const b = state.remembered[name];
   if (!b || !b[scope]) return;
   const f = fold(value);
@@ -1285,8 +1536,8 @@ function filterOptions(opts, q) {
 }
 /* entries used on this device first, then the project list */
 /* always: choices that belong to the field whatever the file lists.json holds (those printed on the paper sheet) */
-/* entries a list never offers: "device" in Coordinates from is set by the page alone */
-const NOT_OFFERED = { coord_sources: ['device'] };
+/* entries a list never offers: "device" and "net list" in Coordinates from are set by the page alone */
+const NOT_OFFERED = { coord_sources: ['device', NET_LIST_SOURCE] };
 function listSource(name, always) {
   return q => {
     const cc = formMeta.country_code, no = new Set((NOT_OFFERED[name] || []).map(fold)), keep = x => !no.has(fold(x));
@@ -1627,6 +1878,7 @@ function numOf(s) { return NUM_RE.test(s || '') ? parseFloat(s) : NaN; }
 function fmt1(x) { return String(Math.round(x * 10) / 10); }
 /* what is wrong with the number of one field; '' if nothing */
 function numberProblem(f, s) {
+  if (f.coord && coordText(s)) return coordProblem(f, s);
   if (!NUM_RE.test(s)) return '"' + s + '" is not a number';
   const x = parseFloat(s);
   if (f.int && !Number.isInteger(x)) return s + ' is not a whole number';
@@ -1700,13 +1952,14 @@ function massProblems(v) {
 
 /* --------------------------------------------------- where East and North come from
    coord_source: device (this device's position: the page sets it, with the accuracy the device reports, and both
-   are then fixed), manual (typed), or what the observer chooses for typed coordinates (a GPS device, a map, \u2026) */
+   are then fixed), net list (the position of the net in the net list: the page sets it, without an accuracy),
+   manual (typed), or what the observer chooses for typed coordinates (a GPS device, a map, \u2026) */
 function coordLock() {
-  const dev = ctl.coord_source.get() === 'device';
+  const src = ctl.coord_source.get(), dev = src === 'device', locked = dev || src === NET_LIST_SOURCE;
   ['gps_accuracy_m', 'coord_source'].forEach(k => {
     const el = ctl[k].el;
-    el.readOnly = dev;
-    if (dev) el.setAttribute('title', 'From the position of this device. Type East or North to change it.'); else el.removeAttribute('title');
+    el.readOnly = locked;
+    if (locked) el.setAttribute('title', (dev ? 'From the position of this device.' : 'From the net list.') + ' Type East or North to change it.'); else el.removeAttribute('title');
   });
 }
 
@@ -1811,8 +2064,8 @@ function buildField(f) {
     c.append(input);
     if (f.unit) c.append(h('span', { class: 'unit', 'aria-hidden': 'true', text: f.unit }));
     box.append(c);
-  } else if (f.t === 'combo' || f.t === 'country') {
-    input = h('input', common);
+  } else if (f.t === 'combo' || f.t === 'country' || f.t === 'net') {
+    input = h('input', f.mode ? Object.assign({}, common, { inputmode: f.mode }) : common);
     /* Country, Province and City/Town together look like a postal address to a browser, and it offers to fill in the
        address of the observer (autocomplete="off" does not stop that). Each of the three therefore stands in a form of
        its own: a form with a single field is not taken for an address. */
@@ -1821,6 +2074,8 @@ function buildField(f) {
       : h('div', { class: 'combo' }, input)));
     if (f.t === 'country') {
       makeCombo(input, countrySource, { onPick: it => { formMeta.country_code = it.code; } });
+    } else if (f.t === 'net') {
+      makeCombo(input, netSource, { onForget: it => forget('nets', formMeta.country_code, it.value), onPick: netPicked });
     } else if (f.species) {
       makeCombo(input, speciesSource(f.species), { onForget: it => forget(f.list, formMeta.country_code, it.value), onPick: () => speciesEntered(f.species) });
     } else {
@@ -1883,7 +2138,7 @@ function buildForm() {
   root.addEventListener('input', e => {
     const t = e.target;
     if (!t || !t.id || t.id.slice(0, 2) !== 'f_') return;
-    if (t.dataset.num) tidyNumberInput(t);
+    if (t.dataset.num && !(FIELD[t.id.slice(2)] && FIELD[t.id.slice(2)].coord && coordTyping(t.value))) tidyNumberInput(t);
     formChanged(t.id.slice(2));
     renderWarnings(t.id.slice(2));
   });
@@ -1892,7 +2147,8 @@ function buildForm() {
     if (!t || !t.id || t.id.slice(0, 2) !== 'f_') return;
     const k = t.id.slice(2), f = FIELD[k];
     if (!f) return;
-    if (f.t === 'num') {
+    if (f.t === 'num' && f.coord && coordText(t.value)) readCoordField(k);
+    else if (f.t === 'num') {
       const v = normNum(t.value, unitOf(f));
       if (v !== t.value) t.value = v;
       if (t.dataset.left && !leftOut(k)) delete t.dataset.left;          /* only the unit of the field: forgotten */
@@ -1905,11 +2161,13 @@ function buildForm() {
       renderSuggestion();
     }
     if (f.species) speciesEntered(f.species);
+    if (k === 'net' || k === 'plot' || k === 'country') netEntered(k !== 'net');
     if (isAutofilled(t)) autofillSeen();
     if (k === 'ring') { const rw = ringWarnings(collect()); if (rw.length) toast(rw[0], 7000); }
-    if (k === 'coord_source' && fold(t.value) === 'device' && !t.readOnly) {          /* only the page says "device", for a position of this device */
+    if (k === 'coord_source' && (fold(t.value) === 'device' || fold(t.value) === NET_LIST_SOURCE) && !t.readOnly) {     /* set by the page alone */
+      const said = fold(t.value);
       t.value = 'manual';
-      toast('"device" is set by the page itself, for a position of this device', 3600);
+      toast('"' + said + '" is set by the page itself, for ' + (said === 'device' ? 'a position of this device' : 'the position of a net in the net list'), 3600);
     }
     if (PLACE_FIELDS.some(x => x[0] === k)) recheckPosition();
     renderWarnings();
@@ -1997,7 +2255,7 @@ function formChanged(k) {
   }
   if (k === 'east_longitude' || k === 'north_latitude') {                /* typed by hand */
     formMeta.pos = null; Geo.pending = null; gpsMsg('');
-    if (ctl.coord_source.get() === 'device') { ctl.coord_source.set('manual'); ctl.gps_accuracy_m.set(''); }      /* the accuracy of the device no longer applies */
+    if (ctl.coord_source.get() === 'device' || ctl.coord_source.get() === NET_LIST_SOURCE) { ctl.coord_source.set('manual'); ctl.gps_accuracy_m.set(''); }      /* the accuracy of the device no longer applies */
     coordLock();
   }
   if (k === 'mass_with_bag_g' || k === 'bag_mass_g') bodyMass();
@@ -2257,7 +2515,7 @@ function applyFix(p, mode) {
     ctl.gps_accuracy_m.set(String(acc));
     ctl.coord_source.set('device');
     coordLock();
-    formMeta.pos = { key: ctl.east_longitude.get() + ',' + ctl.north_latitude.get(), state: 'device', acc: acc, at: nowHM(), ms: Date.now(), day: todayStr(), seq: tick() };
+    formMeta.pos = { key: ctl.east_longitude.get() + ',' + ctl.north_latitude.get(), state: 'device', acc: acc, at: nowHM(), ms: Date.now(), day: todayStr(), seq: tick(), tap: mode === 'manual' };
     let text = 'From this device, \u00b1' + acc + ' m.';
     if (el && (mode === 'manual' || !ctl.elevation_m.get())) {
       ctl.elevation_m.set(String(el.m));
@@ -2457,6 +2715,7 @@ function validate(v) {
   if (!v.species) w.push('Species is empty.');
   speciesWarnings(v).forEach(t => w.push(t));
   ringWarnings(v).forEach(t => w.push(t));
+  netWarnings(v).forEach(t => w.push(t));
   const af = autofilled();
   if (af.length) w.push('The browser has filled in ' + af.join(', ') + ' by itself (autofill). Check that ' + (af.length === 1 ? 'it describes' : 'they describe') + ' the capture site, not your address.');
   if (!!v.east_longitude !== !!v.north_latitude) w.push('Only one of East and North is filled in.');
@@ -2496,6 +2755,7 @@ function elevationMeta(v, editing) {
 }
 
 async function saveRecord() {
+  ['north_latitude', 'east_longitude'].forEach(k => { if (coordText(ctl[k].get())) readCoordField(k); });
   DATA_COLS.forEach(k => { if (FIELD[k].t === 'num') ctl[k].set(normNum(ctl[k].get(), unitOf(FIELD[k]))); });
   ctl.uid.set(ctl.uid.get().toUpperCase());
   const c = resolveCountry(ctl.country.get());
@@ -2883,7 +3143,7 @@ function raiseCounters(uids) {
    looks through what all devices have typed (tools/review_lists.py) and approves entries for everybody: they stand
    in lists_approved.csv in the folder of the tables, one decision per row, the last one counting. The page reads
    the file with the token it has, at the start and then at most every half hour, and keeps it for work without a
-   connection. Species names come from the checklist and are not part of it. */
+   connection. The list of nets, nets.csv, comes with it (see "the list of nets"). Species names come from the checklist and are not part of it. */
 const APPROVED_FILE = 'lists_approved.csv';
 const APPROVABLE = new Set(['observers', 'province', 'city_town', 'location', 'plot', 'habitats', 'weather', 'age', 'coord_sources']);
 function parseApproved(text) {
@@ -2912,13 +3172,16 @@ const Approved = {
     if (!force && Date.now() - this.at < 1800000) return;
     this.busy = true;
     try {
-      const f = await ghGetFile(cfg, (cfg.folder ? cfg.folder + '/' : '') + APPROVED_FILE);
-      const next = f ? parseApproved(f.text) : {};
+      const dir = cfg.folder ? cfg.folder + '/' : '';
+      const f = await ghGetFile(cfg, dir + APPROVED_FILE), g = await ghGetFile(cfg, dir + NETS_FILE);
+      const next = f ? parseApproved(f.text) : {}, nets = g ? parseNets(g.text) : [];
       this.at = Date.now(); this.error = null;
-      if (JSON.stringify(next) !== JSON.stringify(state.approved)) {
-        state.approved = next;
-        await Store.commit({ kv: { approved: next } });
+      const netsNew = JSON.stringify(nets) !== JSON.stringify(state.nets);
+      if (netsNew || JSON.stringify(next) !== JSON.stringify(state.approved)) {
+        state.approved = next; state.nets = nets;
+        await Store.commit({ kv: { approved: next, nets: nets } });
         announce('records');
+        if (netsNew) renderWarnings();
       }
     } catch (e) { this.error = e; this.at = Date.now() - 1500000; }        /* tried again in five minutes */
     finally { this.busy = false; renderListsInfo(); }
@@ -3832,6 +4095,7 @@ function renderListsInfo() {
     (places.length ? ' (places for ' + places.join(', ') + '; ' + L.species.length + ' species)' : '') +
     '. Whatever is typed into a list field is remembered on this device as well: ' + own + (own === 1 ? ' entry' : ' entries') + ' so far.'
     + (approvedCount() ? ' The administrator has approved ' + approvedCount() + (approvedCount() === 1 ? ' entry' : ' entries') + ' of other devices for everyone.' : '')
+    + netListInfo()
     + (ghConfig() ? ' Entries typed here reach the other devices once the administrator approves them.' : '');
   const S = Species.info;
   $('speciesinfo').textContent = Species.state === 'ready'
@@ -4085,6 +4349,7 @@ async function init() {
   state.counters = kv.counters || {};
   state.remembered = kv.remembered || {};
   state.approved = kv.approved || {};
+  state.nets = Array.isArray(kv.nets) ? kv.nets : [];
   state.tombstones = kv.tombstones || {};
   state.remote = Object.assign({ path: '', uids: [], at: '', dup: [] }, kv.remote || {});
   state.lists = normaliseLists(kv.lists_cache || DEFAULT_LISTS);
